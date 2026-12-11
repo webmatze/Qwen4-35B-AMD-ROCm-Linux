@@ -1,7 +1,7 @@
 <h1 align="center">Qwen4-35B-A3B on AMD Radeon GPUs (ROCm) — Linux</h1>
 
 <p align="center">
-  <img src="assets/intro-qwen4.png" alt="Qwen4-35B-A3B one-click install" width="900" />
+  <img src="assets/intro-qwen4-amd.jpg" alt="Qwen4-35B-A3B one-click install for AMD Radeon on Linux (ROCm)" width="900" />
 </p>
 
 <p align="center">
