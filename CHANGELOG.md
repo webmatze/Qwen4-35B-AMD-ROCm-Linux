@@ -2,6 +2,27 @@
 
 Notable changes to this kit. Newest first.
 
+## AMD / ROCm fork (2026-12-11)
+
+### Changed
+- **Ported from NVIDIA/CUDA to AMD/ROCm.** `linux/start.sh` installs
+  `torch==2.13.0+rocm10.0.0` with the card's device package from AMD's index and
+  the matching `exllamav3-1.7.1+rocm10.0` release wheel; no system ROCm, no
+  compiler. Source build (ROCm SDK wheels) is the fallback - written, never run.
+- **GPU detection reads sysfs** (`amdgpu`) instead of `nvidia-smi`
+  (`tools/profiles.py`); the card with the most VRAM wins, so a Ryzen iGPU is
+  ignored, and `HIP_VISIBLE_DEVICES` hides it from the engine.
+- `tools/wheels.py` rewritten around the ROCm wheel table; `simplex doctor`
+  checks the card and the ROCm torch.
+- New `.env` keys: `ROCM_GFX`, `HIP_VISIBLE_DEVICES`. Gone: `TORCH_INDEX_URL`,
+  `TORCH_CUDA_ARCH_LIST`, `WHEEL_INDEX`, `SETUP`, `TRAY`, `SHORTCUTS`, `CHERRY_*`.
+
+### Removed
+- **Everything Windows:** `windows/`, `tools/win_start.py`, `tray.py`,
+  `shortcuts.py`, `cherry.py`, `logbook.py`, the web setup page
+  (`setup_core.py`, `setup_web.py`, `webui/`), `wheels/`, and the Windows
+  branches in `tools/cli.py`.
+
 ## v1.5 (2026-12-11)
 
 ### Changed

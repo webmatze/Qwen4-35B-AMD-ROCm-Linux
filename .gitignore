@@ -9,7 +9,7 @@
 # Model weights. 100+ GB, fetched on first start from the repo named in .env.
 models/
 
-# The Python environment start.bat builds, and anything compiled into it.
+# The Python environment setup.sh builds, and anything compiled into it.
 .venv/
 .venv-dflash2/
 __pycache__/

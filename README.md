@@ -1,4 +1,4 @@
-<h1 align="center">Qwen4-35B-A3B on 12-32 GB Nvidia GPUs one-click install for Windows / Linux</h1>
+<h1 align="center">Qwen4-35B-A3B on AMD Radeon GPUs (ROCm) — Linux</h1>
 
 <p align="center">
   <img src="assets/intro-qwen4.png" alt="Qwen4-35B-A3B one-click install" width="900" />
@@ -13,9 +13,13 @@
 
 A serving kit for [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) using
 **[Mia-AiLab](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)**'s EXL3 quants, on one consumer
-NVIDIA card. It picks a quant that fits the card it finds, installs its own Python
-environment (ExLlamaV3 v1.7.1), downloads the weights, serves an **OpenAI-compatible** endpoint, and
-opens a chat UI. Windows and Linux, same behaviour.
+**AMD Radeon** card under Linux. It picks a quant that fits the card it finds, installs its own Python
+environment (ROCm PyTorch + ExLlamaV3 v1.7.1), downloads the weights, serves an **OpenAI-compatible**
+endpoint, and opens a chat UI.
+
+This is a fork of the NVIDIA/Windows kit, ported to AMD + ROCm and reduced to Linux
+(developed on Omarchy / Arch with an RX 9060 XT 16 GB). The Windows launcher, tray,
+web setup page and Cherry Studio integration are gone.
 
 Every quant in the menu comes from the
 [Mia-AiLab Qwen4-35B collection](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
@@ -25,120 +29,24 @@ in setup or used as a drop-in `HF_TARGET_REPO` override in `.env`). Which quant 
 [decided by your VRAM](#what-the-launcher-picks-for-your-gpu) at setup, and you can
 change it any time.
 
-> **Jump to your guide:** [Windows](#windows) · [Linux](#linux)
-
 ---
 
-## Before you start (both systems)
+## Before you start
 
 | | |
 | --- | --- |
-| GPU | NVIDIA, 12 GB VRAM or more, compute capability 7.5+ (Turing and newer). 16 GB is the size this kit was built around. |
-| Driver | 570 or newer (the default PyTorch build is cu128). |
-| Python | **3.11 or newer, 64-bit.** The only thing you install by hand. |
-| Node | **22.19+** from [nodejs.org](https://nodejs.org/) (current dsh). Older LTS (20) warns `EBADENGINE` and the chat UI may fail. Without Node, `/v1` still serves; the launcher says what is missing. |
-| Disk | 21.7–29.2 GiB per quant (includes the 9.84 GiB quantized Engram PLE n-gram table memory-mapped by ExLlamaV3), plus several GB for the Python environment and PyTorch. |
+| GPU | AMD Radeon, RDNA (`gfx10`) or newer, 16 GB VRAM or more. Developed on an RX 9060 XT 16 GB (`gfx1200`). |
+| Driver | The in-kernel `amdgpu` driver. **No system ROCm install is needed** — the ROCm 10.0 runtime comes as pip wheels inside `.venv`. |
+| Python | **3.12, 3.13 or 3.14** for the prebuilt engine wheel (other versions compile it). |
+| Node | **22.19+** (current dsh). Without Node, `/v1` still serves; the launcher says what is missing. |
+| Disk | 21.7–29.2 GiB per quant (includes the 9.84 GiB quantized Engram PLE n-gram table memory-mapped by ExLlamaV3), plus ~10 GB for the Python environment (ROCm PyTorch is large). |
 
-**Not needed:** CUDA Toolkit, Visual Studio Build Tools, Git. The engine arrives as a
-[prebuilt wheel](#prebuilt-wheels-no-compiler-needed); compiling is the fallback for
-platforms no wheel covers.
+On Arch / Omarchy: `sudo pacman -S --needed python nodejs npm pciutils`. Your user must be
+able to open `/dev/kfd` and `/dev/dri/renderD*` (members of `render`/`video`, or the
+default uaccess rules on a desktop session).
 
 Everything the kit installs stays inside its own folder — `.venv/`, `models/`,
-`logs/`, `apps/`, `.dsh/`. Nothing goes into the system Python and nothing needs
-administrator rights.
-
----
-
-## Windows
-
-Everything is in the `windows\` folder. Run the `.bat` files from Explorer
-(double-click) or from a `cmd` window opened in the kit folder.
-
-### 1. Install — `windows\START-HERE.bat`
-
-Double-click it once. It opens a page in your browser and does the whole install
-there: it shows what it found on the card, offers the model sizes that fit it, then
-installs and downloads with a progress bar and a live log. Nothing is asked in the
-console.
-
-When the download finishes it **loads that model** and hands the page over to the
-chat, so one double-click takes you from nothing to a working chat window.
-
-```
-windows\START-HERE.bat              install, then start what was installed
-windows\START-HERE.bat --no-start   install only — for fetching a second size
-```
-
-Notes:
-
-* The download is **resumable**. Closing the window, losing the connection or
-  rebooting costs you nothing — it picks up from the byte it stopped at. A model
-  left half-downloaded is shown as such in the menus, and running
-  `windows\START-HERE.bat` again finishes it. Nothing offers to *start* a model
-  until every weight file is on disk.
-* Prefer the old console questions to the web page? Set `SETUP=console` in `.env`.
-
-### 2. Every day after that — `windows\start.bat`
-
-```
-windows\start.bat          start a model that is already here
-windows\start.bat setup    go to setup instead (same as START-HERE.bat)
-```
-
-It never downloads anything. What it does:
-
-1. **Asks which model**, if more than one size is on disk. Enter takes the one that
-   ran last, and it starts on its own after 45 seconds so an unattended machine
-   still comes up.
-2. **Checks free VRAM** right before the load — it wants the `GPU_MEM_GB` budget
-   from `.env` plus a little margin. If that much is not free it lists the programs
-   holding VRAM (browsers, games, Discord, other AI tools) and waits: Enter
-   re-checks, `c` continues anyway, `q` quits, and it continues on its own after
-   120 seconds. **Take this seriously on Windows** — with too little free VRAM the
-   driver pages the model into system RAM instead of failing, and it then runs many
-   times slower.
-3. **Loads the model** and opens the [chat UI](#the-deepseek-harness) at
-   `http://127.0.0.1:3080/`.
-
-If nothing is installed yet, or nothing finished downloading, it says so and offers
-to run setup for you — double-clicking the wrong one is never a dead end.
-
-Two files rather than one because they answer two different questions:
-`windows\start.bat` never downloads, and `windows\START-HERE.bat --no-start` never
-loads.
-
-### 3. While it runs
-
-* The console window it opened **is** the server. Closing it stops the model.
-* Simplex puts an icon in the notification area — right-click for **Open Simplex**,
-  **Restart the model**, **Show the Simplex folder**, **View the log** and
-  **Quit Simplex**.
-  (`TRAY=no` in `.env` turns it off.)
-* Every launch writes a full transcript to `logs\`, so a crash that scrolls past is
-  still readable afterwards. It also carries one
-  [per-request stats](#per-request-stats) line per reply — prefill/decode tok/s and
-  friends.
-* The first successful launch adds Start-menu and desktop shortcuts
-  (`SHORTCUTS=no` in `.env` to skip that).
-
-### 4. Stopping — `windows\stop.bat`
-
-```
-windows\stop.bat                 stop both the model and the chat UI
-windows\stop.bat --harness-only  leave the model loaded, close the UI
-windows\stop.bat --server-only   leave the UI running, unload the model
-```
-
-### 5. Windows troubleshooting
-
-| symptom | what to do |
-| --- | --- |
-| "Simplex needs Python and cannot find it" | Install 64-bit Python 3.11+ from [python.org](https://www.python.org/downloads/) and tick **Add python.exe to PATH**, then run the file again. |
-| Anything else | `windows\simplex.bat doctor` — see [below](#simplex-doctor). |
-| The model loads but crawls | Free VRAM (the check above told you what is holding it), or lower `CONTEXT_SIZE` / `GPU_MEM_GB` in `.env`. |
-| "Images: off" in the Ready box | The vision tower did not fit next to your context. Lower `CONTEXT_SIZE` and restart, or pick a smaller quant. |
-| The window closed and you missed the error | It is in `logs\` — newest file. `windows\simplex.bat logs` prints the tail. |
-| You want to start completely over | `reset_new_user.bat` in the kit root deletes the weights, the venv, `.env`, the logs and the shortcuts, and keeps every tracked file. It asks you to type `RESET` first. |
+`logs/`, `.dsh/`. Nothing goes into the system Python and nothing needs root.
 
 ---
 
@@ -147,7 +55,7 @@ windows\stop.bat --server-only   leave the UI running, unload the model
 Everything is in the `linux/` folder. Run the scripts from the **kit root**; they
 find their own way regardless of where you call them from.
 
-If the files arrived without their execute bit (a zip, a copy off Windows), run them
+If the files arrived without their execute bit, run them
 as `bash linux/setup.sh` instead of `./linux/setup.sh`, or `chmod +x linux/*.sh linux/simplex` once.
 
 ### 1. Install — `./linux/setup.sh`
@@ -157,8 +65,8 @@ as `bash linux/setup.sh` instead of `./linux/setup.sh`, or `chmod +x linux/*.sh 
 ```
 
 It creates `.env` from `.env.example` on the first run, asks the profile questions
-**in the terminal** (`tools/profiles.py`) — there is no setup page on Linux — builds
-`.venv`, installs PyTorch and the engine, downloads the weights, and stops. It does
+**in the terminal** (`tools/profiles.py`), builds
+`.venv`, installs ROCm PyTorch (for the discrete card, not the iGPU) and the engine, downloads the weights, and stops. It does
 not load a model.
 
 The download is resumable: interrupt it and run `./linux/setup.sh` again to carry on.
@@ -180,7 +88,7 @@ http://localhost:8888/v1     the OpenAI-compatible API
 http://127.0.0.1:3080/       the chat UI
 ```
 
-`-b` is the honest equivalent of the Windows tray: it detaches, writes to
+`-b` detaches, writes to
 `logs/simplex-*.log`, and tells you where that log is and how to stop it. First-run
 setup and the model menu still happen — written to the log instead of the screen.
 The log also carries one [per-request stats](#per-request-stats) line per reply —
@@ -190,12 +98,15 @@ prefill/decode tok/s and friends.
 address is printed for you to copy. Take the whole thing, **token and all** — see
 [the note on the token](#the-first-address-is-not-the-plain-one).
 
-There is **no free-VRAM preflight on Linux** (that check is Windows-specific,
-because Windows silently spills to system RAM instead of failing). If a load fails
-with `Insufficient VRAM in split for model and cache`, lower `CONTEXT_SIZE` or
-`GPU_MEM_GB` in `.env`, or close what is holding the card.
+**The desktop shares the card.** Compositor, browser and anything else with a
+window hold VRAM on the same Radeon (`simplex doctor` shows how much). The model's
+budget is `GPU_MEM_GB`; if budget + what is already in use exceeds the card, amdgpu
+does not fail — it spills into system RAM (GTT) and everything gets slow. Close what
+you can, or lower `CONTEXT_SIZE` / `GPU_MEM_GB` in `.env`.
 
-No tray icon and no desktop shortcuts either — those are Windows.
+**The iGPU is hidden from the engine.** ROCm also lists a Ryzen's integrated GPU,
+with all of system RAM as its "VRAM". `start.sh` exports `HIP_VISIBLE_DEVICES` for
+the card with the most real VRAM; set it in `.env` to choose yourself.
 
 ### 3. Stopping — `./linux/stop.sh`
 
@@ -213,19 +124,16 @@ No tray icon and no desktop shortcuts either — those are Windows.
 | `$'\r': command not found` | The checkout has CRLF endings. `.gitattributes` prevents this; re-clone, or `sed -i 's/\r$//' linux/*.sh linux/simplex`. |
 | Anything else | `./linux/simplex doctor` — see [below](#simplex-doctor). |
 | `Insufficient VRAM in split for model and cache` | Lower `CONTEXT_SIZE` or `GPU_MEM_GB` in `.env`, or run `./linux/simplex setup` and pick a smaller quant. |
-| It compiled the engine for 20 minutes | No prebuilt wheel matched your CUDA line, torch version or Python. See [Prebuilt wheels](#prebuilt-wheels-no-compiler-needed). |
-| aarch64 / GB10 | No prebuilt engine wheel exists on any CUDA line, so it compiles. The script keeps cu130 there and sets `TORCH_CUDA_ARCH_LIST=12.0;12.1` for you. |
+| It compiled the engine for 20 minutes | No prebuilt wheel for your Python (the release builds cp312–cp314). See [Prebuilt wheels](#prebuilt-wheels-no-compiler-needed). |
+| `torch (ROCm) ... cannot see the GPU` in doctor | The torch device package does not match the card. Set `ROCM_GFX` in `.env` (`.venv/bin/rocm-bootstrap-detect` lists targets), `rm -rf .venv`, `./linux/setup.sh`. |
+| Slow, and `mem_info_gtt_used` grows | VRAM is over-committed and spilling to system RAM — see the note above. |
 
 ---
 
-## One command, both systems
+## One command
 
-The files above are the double-click doors. Every verb, on either system, is
-`simplex` — the same program (`tools/cli.py`), so the two cannot drift apart:
-
-| Linux | Windows |
-| --- | --- |
-| `./linux/simplex <verb>` | `windows\simplex.bat <verb>` |
+The scripts above are thin doors. Every verb is `./linux/simplex <verb>`
+(`tools/cli.py`):
 
 ```
 simplex setup                   install the environment and fetch a model
@@ -251,15 +159,15 @@ simplex doctor                  check this machine before blaming the model
 ### simplex doctor
 
 The first thing to run when something is wrong. It checks the Python version, the
-venv and the engine version inside it, the driver and the card, Node, both ports and
+venv and the engine version inside it, the card and whether the ROCm torch sees it, Node, both ports and
 who holds them, the `.env` values that have to be valid, whether the weights are all
 there, and the free disk.
 
 ### With or without the chat UI
 
 `UI=` in `.env` is the standing answer (`browser`, `server` or `no`);
-`--harness` / `--no-harness` overrides it for one run, on `simplex start`,
-`linux/start.sh` and `windows\start.bat` alike. The UI is also a verb of its own, so
+`--harness` / `--no-harness` overrides it for one run, on `simplex start` and
+`linux/start.sh` alike. The UI is also a verb of its own, so
 it can be attached to a model that is already loaded, or taken away without
 unloading one.
 
@@ -267,9 +175,9 @@ unloading one.
 
 ## What the launcher picks for your GPU
 
-Setup (`windows\START-HERE.bat` / `./linux/setup.sh`, or `simplex setup`, or
-`PROFILE=ask` in `.env`) runs `tools/profiles.py`. It reads the card's VRAM with
-`nvidia-smi`, computes what fits under a budget of *VRAM − max(1.3 GB, 8 %)*, and
+Setup (`./linux/setup.sh`, or `simplex setup`, or
+`PROFILE=ask` in `.env`) runs `tools/profiles.py`. It reads the card's VRAM from
+sysfs (`/sys/class/drm/card*/device/mem_info_vram_total`), computes what fits under a budget of *VRAM − max(1.3 GB, 8 %)*, and
 offers the sizes that fit. Enter takes the recommendation. If a model is already
 downloaded, "keep current" is the default, so an unattended start never triggers a
 surprise download.
@@ -280,10 +188,37 @@ downstream follows it.
 
 | VRAM | what it offers (**bold** = pre-selected) |
 | --- | --- |
-| 12 GB | **2.0 bpw @ 33k**, text-only — the floor, and the whole menu |
-| 16 GB | **2.67 bpw (`16GB`) @ 213k** text-only · 2.5 bpw @ 295k text-only · 2.0 bpw @ 410k with images |
-| 24 GB | **4.0 bpw (`24GB`) @ 344k with images** · 3.5 bpw @ 573k · 3.0 bpw @ 803k · 2.67 bpw @ 1016k · 2.5/2.0 bpw @ 1M |
-| 32 GB+ | **4.0 bpw (`24GB`) @ 1M (max) with images**, and all smaller quants at 1M |
+| 12 GB | nothing — the smallest quant does not reach 32k context |
+| 16 GB | 2.5 bpw @ 82k text-only · **2.0 bpw @ 311k** text-only |
+| 24 GB | 4.0 bpw @ 311k · **2.5 bpw @ 901k with images** · 2.0 bpw @ 1M with images |
+
+These contexts are the planner's formula, measured on NVIDIA by the original kit;
+see [Measured on AMD](#measured-on-amd) for what was actually run here.
+
+### Measured on AMD
+
+One machine, one quant, single runs — a data point, not a benchmark: RX 9060 XT
+16 GB (`gfx1200`), Ryzen 9 8945HX, kernel 7.3.8 (Arch / Omarchy, Hyprland desktop on
+the same card holding ~1.4 GB), Python 3.14, `torch 2.13.0+rocm10.0.0`, ExLlamaV3
+1.7.1 prebuilt wheel.
+
+| profile (2.0 bpw, int4 KV, MTP, images off) | short prompt | 44.7k-token prompt |
+| --- | --- | --- |
+| 311k context, `GPU_MEM_GB=14.6` — first request after a cold start | decode 66 tok/s | prefill 1183 tok/s, decode 38 tok/s |
+| 311k context, `GPU_MEM_GB=14.6` — warm | decode 85–97 tok/s | prefill 1551 tok/s, decode 80 tok/s |
+| 213k context, `GPU_MEM_GB=13.9` — warm | decode 80 tok/s | prefill 1511 tok/s, decode 63 tok/s |
+
+Load takes ~110 s the first time and ~25 s once the weights are in the page cache.
+
+With the model loaded the card is full either way (`mem_info_vram_used` ≈ 15.9 GiB;
+torch reserves ~14.6 GiB under both budgets) and ~0.8 GB of the desktop's buffers
+move to system RAM (GTT). That did not cost speed here — the smaller budget was not
+faster — so the planner's 14.6 GB stays the default. If yours stutters with more
+on the desktop, lower `GPU_MEM_GB` / `CONTEXT_SIZE`.
+
+**Not tested here:** the 2.5 bpw quant, a prefill anywhere near the full 311k
+context, images (`VISION=auto`), `DRAFT=dflash2`, and the source-build fallback
+(upstream has open reports of ROCm builds needing clang rather than stock g++).
 
 KV cache is **int4** on every profile the planner writes — with Qwen4-35B-A3B's 10
 full-attention layers (2 KV heads), int4 KV cache costs only ~8 KB/token. (`.env.example`
@@ -293,13 +228,12 @@ Each row's download size and the exact context it plans are printed by the plann
 itself, and it will do that for any card without you owning one:
 
 ```
-Windows:  .venv\Scripts\python.exe tools\profiles.py --list --vram 16 --variant stock
-Linux:    .venv/bin/python tools/profiles.py --list --vram 16 --variant cyber
+.venv/bin/python tools/profiles.py --list --vram 16 --variant stock
 ```
 
 ### Available quants in this installer
 
-Both the console wizard and the web setup page ask you to choose **Stock**
+The setup wizard asks you to choose **Stock**
 (`Qwen4-35B-A3B`) or **Cyber Abliterated** (`Cyber-Frost-35B`) first, and then
 show the quants from [Mia-AiLab/qwen4-35b](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
 that fit your GPU's VRAM. Every quant uses the **EXL3 v2** pipeline with the
@@ -332,7 +266,7 @@ a 9.84 GiB quantized Engram PLE n-gram table (`ngram_embedding.safetensors`).
 The kit serves the model. What you talk to is
 **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** (`dsh`, MIT),
 started as a second process once the model is loaded and answering, at
-**`http://127.0.0.1:3080/`**. `windows\start.bat` and `./linux/start.sh` open it for
+**`http://127.0.0.1:3080/`**. `./linux/start.sh` opens it for
 you; `http://127.0.0.1:8888/` is a small page saying where everything is, which
 forwards there as soon as the harness answers.
 
@@ -378,13 +312,13 @@ token is a session on an agent that runs commands here.
 | Harness | `http://127.0.0.1:3080/` (`SIMPLEX_HARNESS_PORT` in `.env`; do not use `DSH_PORT` there) |
 | Version | `DSH_VERSION` in `.env`, pinned; `latest` follows the newest |
 | Its home | `.dsh/` in the kit folder — settings, credentials, profiles, plugins |
-| Run it alone | From the **kit root** (not `C:\Windows\System32`): `python tools/dsh.py --open`. PowerShell: `Set-Location -LiteralPath <kit>`; cmd: `cd /d <kit>`. `cd /d` is not valid in PowerShell. |
+| Run it alone | From the **kit root**: `.venv/bin/python tools/dsh.py --open`. |
 | Just the settings | `tools/dsh.py --settings-only` |
 
 The harness binds loopback only and **refuses to bind `0.0.0.0` at all**: its agent
 runs commands on this PC and there is no login. To reach it from a phone, put a
 proxy in front of it rather than opening the port — `tailscale serve --bg 3080`.
-Note that the shipped `HOST=0.0.0.0` already exposes `/v1` (the API, not the
+Note that `HOST=0.0.0.0` exposes `/v1` (the API, not the
 harness) to whatever network you are on; set `HOST=127.0.0.1` if that network is not
 yours.
 
@@ -395,7 +329,7 @@ workspace folder in it before the first message.
 ### Any other OpenAI client
 
 `/v1` is a plain OpenAI endpoint, so nothing about the harness is compulsory. Leave
-`windows\start.bat` / `./linux/start.sh` running and point a client at it. There is
+`./linux/start.sh` running and point a client at it. There is
 **no API key**; many apps still require a dummy value such as `local`.
 
 | | |
@@ -404,7 +338,7 @@ workspace folder in it before the first message.
 | API key | `local` (ignored) |
 | Model id | whatever `MODEL_ID` in `.env` says — e.g. `qwen4-35b-a3b-exl3-v2-16gb` for the 2.5 bpw quant. `simplex status` prints it, and so does `GET /v1/models`. |
 
-Chatbox, Open WebUI, Continue, Cursor's custom endpoint, Cherry Studio (below), a
+Chatbox, Open WebUI, Continue, Cursor's custom endpoint, Cherry Studio, a
 `curl`, an SDK, another machine on your network — all of them work against that base
 URL, at the same time as the harness does. Open WebUI is stronger if you want a big
 tools/RAG UI and are fine running Docker.
@@ -457,8 +391,7 @@ extras queue.
 
 ### Per-request stats
 
-The server logs its requests to the console and to `logs/` (Windows: the
-launcher window and **View the log**; Linux: the console, or
+The server logs its requests to the console and to `logs/` (the console, or
 `logs/simplex-*.log` with `-b` — `simplex logs -f` follows it live). While a
 request **runs**, transient ` .. ` progress lines show where it is; when it
 **finishes**, one ` == stats` line is the record. A request with a long prompt
@@ -496,94 +429,34 @@ A `-` where a rate is undefined: a cancelled request, a prompt served whole
 out of the cache, or a zero-token completion. The same numbers are also the
 `last_request` object on `GET /health`, for scripts and dashboards.
 
-### Cherry Studio (optional, off by default)
-
-The kit used to ship [Cherry Studio](https://github.com/CherryHQ/cherry-studio) as
-its chat app. It is still wired up for anyone who wants Cherry's assistants,
-knowledge bases and MCP servers — set `CHERRY_AUTOSTART=ask` (or `yes`) in `.env`:
-
-* The launcher downloads the pinned **portable** build (v2.0.10, ~285 MB, once) into
-  `apps/cherry-studio/`. Nothing is installed system-wide; Cherry keeps its data in
-  `apps/cherry-studio/data/`.
-* The first time, Cherry opens and closes once by itself to create that data folder.
-  The kit then writes its configuration straight into Cherry's store: provider
-  **Simplex (local)** → `http://127.0.0.1:8888/v1`, key `local`, the model id from
-  `.env` (tool calling + image input on), set as the default chat model and on the
-  default assistant, onboarding skipped. Usage analytics is switched off
-  (Cherry → Settings → Privacy to change).
-* After the **Ready** box: *"Open Cherry Studio and start chatting now? [Y/n]"*.
-  Enter/`y` opens it (the portable build unpacks for ~10–20 s), `n` or no answer
-  within 90 s leaves it closed. Keep the server window open while chatting.
-* Changing `PORT` in `.env` re-points the provider on the next start. Open Cherry
-  later without the prompt: `.venv\Scripts\python.exe tools\cherry.py open` on
-  Windows, `.venv/bin/python tools/cherry.py open` on Linux (`status` instead of
-  `open` shows what the kit thinks).
-* `.env` knobs: `CHERRY_AUTOSTART=ask|yes|no` (`no` also skips the download),
-  `CHERRY_VERSION` (pinned; the store layout is checked against v2.0.x),
-  `CHERRY_EXE=<path>` to use a Cherry Studio you already installed — the kit then
-  only sends Cherry's official import link (`cherrystudio://providers/api-keys`),
-  you confirm the popup and add the model id under the new provider.
-* **Web search and tools are on by default.** The default assistant gets
-  `web_search` + `web_fetch` as function tools (Cherry's stock keyless search
-  provider, Exa MCP at `mcp.exa.ai`; change it under Settings → Web Search), runs
-  MCP in *auto* mode, and the kit installs Cherry's keyless builtin MCP servers
-  `@cherry/fetch` and `@cherry/sequentialthinking`. Tune with
-  `CHERRY_WEB_SEARCH=1|0` and `CHERRY_MCP_SERVERS=` (also `@cherry/python`,
-  `@cherry/browser`; empty = none) in `.env` — re-applied on the next start when you
-  change them. New assistants you create in Cherry start with Cherry's own defaults
-  (web search off) unless you copy the default one.
-* Cherry Studio is [AGPL-3.0](https://github.com/CherryHQ/cherry-studio/blob/main/LICENSE)
-  (see its README for the commercial-use terms); the kit downloads the official
-  release binary and does not redistribute it.
-
----
-
 ## Prebuilt wheels: no compiler needed
 
-Compiling the ExLlamaV3 CUDA kernels is the slowest and most fragile part of setup:
-it wants the CUDA Toolkit and Visual Studio Build Tools, several GB of downloads that
-have nothing to do with chatting to a model. Nobody has to do it, because the engine
-publishes wheels itself.
+Nothing is compiled on a normal install, and no system ROCm is used:
 
-Simplex looks for one in this order:
+1. **PyTorch** comes from AMD's index (`stable.repo.amd.com/rocm/pytorch/whl-next/`),
+   pinned to `torch==2.13.0+rocm10.0.0`, with the *device package* for your card
+   selected as an extra (`torch[device-gfx1200]`). The ROCm runtime libraries arrive
+   as its dependencies. Without the device package torch installs but finds no GPU.
+2. **The engine** comes from `turboderp-org/exllamav3`'s own release, which attaches
+   a wheel per (ROCm line × torch version × Python):
+   `exllamav3-1.7.1+rocm10.0.torch2.13.0-cp3xx-cp3xx-linux_x86_64.whl` for
+   cp312–cp314.
 
-1. **`wheels/`** in the kit folder — what you copy off a USB stick.
-2. **The engine's own release** — `turboderp-org/exllamav3` attaches a wheel per
-   (CUDA line × torch version × Python). This is the normal path and needs no
-   configuration.
-3. **`WHEEL_INDEX`** in `.env` — one or more `pip --find-links` targets (a GitHub
-   Releases page, a file share, an internal index).
-4. **PyPI**, which has `triton-windows`; the kit does not take the engine from it.
-5. **Compiling from source**, for the cases none of the above covers — a CUDA line
-   or platform the engine has no build for (aarch64/GB10), or no route to
-   github.com.
-
-Step 2 resolves to one exact URL rather than pointing pip at the release page, and
-that distinction matters. The CUDA line and torch version live in the wheel's *local
-version* (`1.7.1+cu128.torch2.10.0`), which pip does not match against anything:
-given `--find-links` it filters on the Python and platform tags only, then takes the
-highest version string. A torch 2.10 environment would be handed the torch 2.11
-build, and the failure arrives later as an undefined-symbol `ImportError` that reads
-like a corrupt install. So the launcher installs torch first, asks the venv what it
-actually got, and names the one wheel that fits.
-
-This is also why the default PyTorch index is **cu128**: the engine builds for cu128
-and cu132 only, so torch from any other line means no wheel exists and everyone
-compiles. cu128 covers Blackwell and needs driver 570+. (`TORCH_INDEX_URL` in `.env`
-overrides it. aarch64 keeps cu130, since no engine wheel exists there on any line.)
-
-A wheel is only used when its Python, ABI and platform tags match the interpreter it
-is going into, so a `cp313` wheel can never land in a `cp312` environment. Check what
-would be picked:
+The engine wheel is resolved to one exact URL (`tools/wheels.py`) rather than left to
+pip, because the ROCm line and torch version live in the wheel's *local version*,
+which pip does not match against anything; a mismatch only shows up later as an
+undefined-symbol `ImportError`. So torch is pinned to the version the engine was
+built against, and the two cannot drift.
 
 ```
-Windows:  .venv\Scripts\python.exe tools\wheels.py
-Linux:    .venv/bin/python tools/wheels.py
+.venv/bin/python tools/wheels.py
 ```
 
-That prints the venv's tags, the torch version and CUDA line found, and the wheel it
-would install. `wheels/README.md` covers the override cases and the recipe for
-building one yourself.
+prints the venv's tags, the torch found, and the wheel it would install.
+
+**Source build** is the fallback when no wheel fits the Python in use (or
+`EXL3_REPO` is set): the launcher then installs `rocm[libraries,devel]` from AMD's
+index and compiles the HIP kernels (5–20 minutes, needs a C++ compiler).
 
 **Engine version.** This kit requires **ExLlamaV3 v1.7.1** (required for Qwen4 EXL3 v2
 quantized Engram tables), for every `DRAFT` value. The launchers install the `v1.7.1`
@@ -595,24 +468,9 @@ Engine: [ExLlamaV3](https://github.com/turboderp-org/exllamav3).
 
 ---
 
-## Installing on a Windows PC as an app
-
-Unzip (or clone) anywhere, double-click `windows\START-HERE.bat`, then
-`windows\start.bat` from then on. There is no system-wide install and no
-administrator rights are needed; the first successful launch adds the Start-menu and
-desktop shortcuts for you (`SHORTCUTS=no` in `.env` to skip that).
-
-Whether the browser offers an **Install** button for the chat page depends on the
-front end you use, not on this kit. Installing only ever works on `localhost` or over
-HTTPS (a secure context); over a plain `http://` LAN address browsers refuse to
-register a service worker, so there the page stays an ordinary one.
-
----
-
 ## Configuration
 
-`.env` in the kit folder, created from `.env.example` on the first run of either
-system. It is read as a `key=value` list, not executed, so values with spaces are
+`.env` in the kit folder, created from `.env.example` on the first run. It is read as a `key=value` list, not executed, so values with spaces are
 fine. The ones you are most likely to touch:
 
 | key | default | what it does |
@@ -623,17 +481,16 @@ fine. The ones you are most likely to touch:
 | `GPU_MEM_GB` | set by setup | the process's VRAM budget |
 | `VISION` | `auto` | `off` to skip the vision tower |
 | `PORT` | `8888` | the OpenAI API port |
-| `HOST` | `0.0.0.0` | set to `127.0.0.1` to keep `/v1` off your network |
+| `HOST` | `127.0.0.1` | local only; `0.0.0.0` exposes `/v1` (no auth) to your network |
 | `UI` | `browser` | `browser`, `server`, or `no` |
 | `SIMPLEX_HARNESS_PORT` | `3080` | the chat UI's port. Do **not** set `DSH_PORT` in `.env` — current dsh treats that key in a file as fatal and the harness never binds |
 | `DRAFT` | `mtp` | `none` turns off speculative decoding. `mtp` uses the MTP head built into every Qwen4-35B-A3B checkpoint |
 | `PROGRESS_EVERY` | `1.0` | seconds between the live ` .. ` progress lines per phase; `0` = live lines off (the per-request ` == stats` line always prints) |
-| `SETUP` | `browser` | `console` for terminal questions on Windows |
-| `TRAY` | `auto` | Windows notification-area icon; `no` to skip |
-| `SHORTCUTS` | `auto` | Windows shortcuts; `no` to skip |
+| `ROCM_GFX` | auto | GPU target(s) for the torch device package, e.g. `gfx1200` (install time) |
+| `HIP_VISIBLE_DEVICES` | auto | which ROCm device the server uses; the iGPU is hidden by default |
 | `HF_TOKEN` | — | only needed for gated repos |
 
-`.venv/`, `models/`, `logs/`, `apps/`, `.dsh/` and `.env` stay on your machine and
+`.venv/`, `models/`, `logs/`, `.dsh/` and `.env` stay on your machine and
 are not part of the git tree.
 
 ---

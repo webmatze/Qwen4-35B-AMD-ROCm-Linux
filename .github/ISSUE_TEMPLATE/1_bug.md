@@ -21,12 +21,12 @@ assignees: ""
 
 <!-- Fill in what applies to your setup. The README's tables list every knob and its default. -->
 
-- OS: <!-- e.g. Windows 11, Ubuntu 24.04 -->
-- GPU / VRAM: <!-- e.g. RTX 4080 16 GB, RTX 4090 24 GB -->
-- Driver: <!-- `nvidia-smi` first line -->
+- OS: <!-- e.g. Arch / Omarchy, Ubuntu 24.04 -->
+- GPU / VRAM: <!-- e.g. RX 9060 XT 16 GB, RX 7900 XTX 24 GB -->
+- Kernel / ROCm: <!-- `uname -r`, and the torch line of `./linux/simplex doctor` -->
 - Python: <!-- 3.11 / 3.12 / 3.13, 64-bit -->
 - Node: <!-- `node -v`, or "not installed" -->
-- How you started: <!-- e.g. windows\START-HERE.bat, windows\start.bat, ./linux/setup.sh, ./linux/start.sh, simplex start -->
+- How you started: <!-- e.g. ./linux/setup.sh, ./linux/start.sh, simplex start -->
 - Quant / model id: <!-- e.g. 2.5 bpw, qwen3.8-27b-exl3-2.5bpw — from `simplex status` or GET /v1/models -->
 - Relevant settings: <!-- e.g. CONTEXT_SIZE, GPU_MEM_GB, CACHE_QUANT, VISION, DRAFT, PORT, UI -->
 
@@ -36,7 +36,7 @@ assignees: ""
 
 <!-- Full steps so that we can reproduce the problem. -->
 
-1. <!-- e.g. `windows\START-HERE.bat` — what it printed up to the failure -->
+1. <!-- e.g. `./linux/setup.sh` — what it printed up to the failure -->
 2. ... <!-- the request or action that shows the bug -->
 3. ... <!-- e.g. "curl /v1/models returns a different served name than configured" -->
 

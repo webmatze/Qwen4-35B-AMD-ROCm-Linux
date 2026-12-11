@@ -56,7 +56,7 @@ Tool calling (Qwen4 XML format):
   - Tool-call arguments are typed per the request's own JSON schemas
     (integer/number/boolean/array/object), strings kept on mismatch.
 
-Launch (from repo root; 16 GB NVIDIA recipe):
+Launch (from repo root; 16 GB recipe):
   .venv/bin/python tools/serve_openai.py \
       -m models/Qwen4-35B-A3B-EXL3-v2-12GB -gs 14.7 -cs 262144 -cq 4 --port 8888
 """

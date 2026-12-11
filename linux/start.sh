@@ -3,7 +3,7 @@
 # Configuration lives in .env — created from .env.example on first run.
 #
 # Works from the deployment kit or from the engine repo itself. First run
-# builds .venv, installs torch + the engine (compiling the CUDA kernels) +
+# builds .venv, installs the ROCm build of torch + the engine (prebuilt wheel) +
 # server deps, then downloads the model weights from Hugging Face and serves.
 # Later runs start the server directly.
 set -euo pipefail
@@ -14,9 +14,7 @@ cd "$SELF_DIR/.."
 . "$SELF_DIR/preflight.sh"
 
 # --- background mode ------------------------------------------------------
-# On Windows the kit lives in the tray with no console; the honest equivalent
-# here is simply not holding a terminal open. --background re-runs this script
-# detached with its output in logs/, and prints where that log is and how to
+# --background re-runs this script detached with its output in logs/, and prints where that log is and how to
 # stop it. Everything else - first-run setup, the profile menu - happens
 # exactly as it would in front of you, written to the log instead of the
 # screen. --status says whether one is up; stop.sh stops it, and already
@@ -95,7 +93,7 @@ _ask_yes() {   # _ask_yes "question"  -> 0 for yes. No terminal means yes.
 if [ "$RUN_BG" = "1" ]; then
     if pid="$(_running_pid)"; then
         echo "Already running in the background (pid $pid)."
-        echo "Stop it with ./stop.sh, or watch it with:  tail -f $(ls -t logs/simplex-*.log 2>/dev/null | head -1)"
+        echo "Stop it with ./linux/stop.sh, or watch it with:  tail -f $(ls -t logs/simplex-*.log 2>/dev/null | head -1)"
         exit 0
     fi
     mkdir -p logs
@@ -114,8 +112,8 @@ if [ "$RUN_BG" = "1" ]; then
     port="$(_port_from_env)"
     echo "Starting in the background (pid $(cat "$PIDFILE"))."
     echo "  log:   $LOG"
-    echo "  stop:  ./stop.sh"
-    echo "  check: ./start.sh --status"
+    echo "  stop:  ./linux/stop.sh"
+    echo "  check: ./linux/start.sh --status"
     # A first run downloads weights and takes minutes, so this does not wait
     # for ready - only long enough to catch a start that dies immediately.
     sleep 3
@@ -143,12 +141,11 @@ if [ ! -f .env ]; then
     if [ "$MODE" = "setup" ]; then
         # Carry on. Stopping here sent a first-time user who had just run
         # ./setup.sh away to ./start.sh, which is the other door and does not
-        # install anything; win_start.py has always created the file and
-        # continued, so the two systems disagreed on the very first command.
+        # install anything.
         echo "Continuing with the defaults in it - setup asks the rest."
     else
-        echo "Run ./setup.sh to choose a model and install, or edit .env and"
-        echo "run ./start.sh again."
+        echo "Run ./linux/setup.sh to choose a model and install, or edit .env and"
+        echo "run ./linux/start.sh again."
         exit 1
     fi
 fi
@@ -164,7 +161,7 @@ if [ -n "$_pyprof" ]; then
     elif ! grep -q '^PROFILE=' .env || grep -qi '^PROFILE=ask' .env; then
         echo "No model has been chosen yet - this kit has not been set up."
         _ask_yes "Set it up now?" || {
-            echo "  Run ./setup.sh when you want to install and download a model."
+            echo "  Run ./linux/setup.sh when you want to install and download a model."
             exit 3
         }
         "$_pyprof" tools/profiles.py || exit 1
@@ -172,10 +169,9 @@ if [ -n "$_pyprof" ]; then
 fi
 
 # .env is data, not shell. `source` runs it, and this file is written by
-# start.bat and tools/profiles.py as much as by hand, so two ordinary lines in
-# it are commands to bash: a value with a space (PROFILE_GPU=NVIDIA GeForce RTX
-# 5090 tries to run GeForce) and the carriage return every line carries when
-# the file was last written on Windows ($'\r': command not found). Read it as
+# tools/profiles.py as much as by hand, so an ordinary line in it is a command
+# to bash: a value with a space (PROFILE_GPU=Radeon RX 9060 XT tries to run
+# RX). Read it as
 # the key=value list it is instead - same rules as the Python side, which has
 # always parsed it rather than executing it.
 _load_env() {
@@ -213,7 +209,6 @@ _load_env
 # refused here, before a download exists.
 VENV=".venv"
 ENGINE_VERSION="1.7.1"
-_wheel_engine=(--engine-version "$ENGINE_VERSION")
 _extra_pkgs=(transformers tiktoken xgrammar)   # tools/dflash2.py EXTRA_PACKAGES
 _extra_probe=", transformers, tiktoken, xgrammar"
 _dflash2=0
@@ -238,7 +233,7 @@ if [ ! -x "$VENV/bin/python" ] \
     if [ "$MODE" != "setup" ]; then
         echo "This kit is not ready to start: the Python environment is missing or incomplete."
         _ask_yes "Install it now?" || {
-            echo "  Run ./setup.sh when you want to install it."
+            echo "  Run ./linux/setup.sh when you want to install it."
             exit 3
         }
     fi
@@ -259,7 +254,7 @@ if [ ! -x "$VENV/bin/python" ] \
         fi
     }
 
-    # Long silent step (CUDA compile): spinner + live timer on a terminal,
+    # Long silent step (pip, compile): spinner + live timer on a terminal,
     # plain lines when piped; output captured, tail shown on failure.
     _quiet_step() {   # _quiet_step "label" cmd [args…]
         local label="$1" t0=$SECONDS; shift
@@ -293,97 +288,96 @@ if [ ! -x "$VENV/bin/python" ] \
     _step "1/5 creating Python virtualenv" python3 -m venv "$VENV"
     _quiet_step "2/5 build tools (pip, setuptools, wheel)" \
         "$VENV/bin/pip" install --quiet --upgrade pip setuptools wheel typing_extensions packaging
-    # GPU torch + its NVIDIA runtime deps; PyPI stays primary so the
-    # nvidia-* runtime wheels resolve too (the local-version wheel wins).
+    # GPU torch from AMD's own index (the ROCm runtime comes with it as wheels;
+    # nothing of a system /opt/rocm is used). The version is pinned to the one
+    # the engine release has a wheel for - tools/wheels.py owns that table. A
+    # bare "torch" would resolve to PyPI's CUDA build, which installs fine and
+    # then finds no GPU.
     #
-    # cu128 rather than the newest line, because the engine's own release
-    # builds for cu128 and cu132 only - torch from cu130 means no prebuilt
-    # engine wheel exists and every user compiles. cu128 covers Blackwell and
-    # needs driver 570+. aarch64 (GB10) has no prebuilt engine wheel on any
-    # line, so it keeps cu130. TORCH_INDEX_URL in .env overrides either.
-    if [ "$(uname -m)" = "aarch64" ]; then
-        _default_torch_index="https://download.pytorch.org/whl/cu130"
-    else
-        _default_torch_index="https://download.pytorch.org/whl/cu128"
+    # torch needs a "device package" per GPU type, selected as an extra:
+    # torch[device-gfx1200]. ROCM_GFX in .env names the target(s) by hand
+    # (comma-separated); otherwise it is the card profiles.py picked (the one
+    # with the most VRAM - not the iGPU), else everything rocm-bootstrap finds.
+    _torch_req="$("$VENV/bin/python" tools/wheels.py --torch-req)"
+    _gfx="${ROCM_GFX:-$("$VENV/bin/python" tools/profiles.py --gfx 2>/dev/null || true)}"
+    if [ -z "$_gfx" ]; then
+        "$VENV/bin/pip" install --quiet rocm-bootstrap
+        _gfx="$("$VENV/bin/rocm-bootstrap-detect" -u | paste -sd, -)"
     fi
-    _torch_index="${TORCH_INDEX_URL:-$_default_torch_index}"
-    # Which torch, not only which index. The engine publishes wheels for
-    # certain (CUDA line x torch x Python) combinations only, and the index
-    # ceiling and the engine's ceiling do not have to agree: cu128 serves
-    # torch 2.11 to every Python, while the engine builds 2.11 for 3.12+ only.
-    # Uncapped, a 3.10 user gets a torch no wheel matches and compiles for
-    # twenty minutes. tools/wheels.py owns that table and answers from it;
-    # it prints a plain "torch" when capping would buy nothing.
-    _torch_req="$("$VENV/bin/python" tools/wheels.py --torch-req --cuda "$_torch_index" \
-        ${_wheel_engine[@]+"${_wheel_engine[@]}"} 2>/dev/null || echo torch)"
-    [ -n "$_torch_req" ] || _torch_req=torch
+    if [ -z "$_gfx" ]; then
+        echo "  [FAIL] no AMD GPU target found. Set ROCM_GFX in .env (e.g. ROCM_GFX=gfx1200)." >&2
+        exit 1
+    fi
+    _extras="device-${_gfx//,/,device-}"
+    _torch_spec="torch[${_extras}]==${_torch_req#torch==}"
+    _amd_idx=(--extra-index-url https://stable.repo.amd.com/rocm/pytorch/whl-next/
+              --extra-index-url https://stable.repo.amd.com/rocm/core/whl-next/)
     # Output NOT hidden: pip's own download progress bars show here.
-    _step "3/5 PyTorch (~2–3 GB download the first time)" \
-        "$VENV/bin/pip" install "$_torch_req" \
-            --extra-index-url "$_torch_index"
-    # The engine itself; its setup.py pulls in the rest of the deps.
-    # Inside the engine repo: build from the local checkout (EXL3_REPO is
-    # ignored there). Elsewhere (deployment kit): install from EXL3_REPO —
-    # default is the official turboderp exllamav3 (v1.4.4+ required for
-    # quantized vision tower); override in .env for a local path.
-    # --no-build-isolation + the env vars below compile the native ext at
-    # install time (override via .env as needed).
-    if [ -f exllamav3/__init__.py ]; then
-        _engine_src="."
-        _engine_note="local engine repo — compiling CUDA kernels"
-    else
-        # Pinned to the v1.7.1 tag, so the install is exactly the release the
-        # kit is validated against (v2 quants also require v1.7.1+ for their
-        # quantized Engram table).
-        _engine_src="${EXL3_REPO:-git+https://github.com/turboderp-org/exllamav3.git@v$ENGINE_VERSION}"
-        _engine_note="exllamav3 engine — clone + compile CUDA kernels"
-    fi
-    if [ -n "${TORCH_CUDA_ARCH_LIST:-}" ]; then
-        export TORCH_CUDA_ARCH_LIST
-    elif [ "$(uname -m)" = "aarch64" ]; then
-        # GB10/Spark needs the arch list spelled out; x86 auto-detects.
-        export TORCH_CUDA_ARCH_LIST="12.0;12.1"
-    fi
-    # nvcc lives in /usr/local/cuda on Debian/Ubuntu but /opt/cuda on Arch;
-    # take whichever exists instead of assuming one.
-    export CUDA_HOME="${CUDA_HOME:-$(detect_cuda_home || echo /usr/local/cuda)}"
-    # 8 parallel nvcc jobs when the machine can take it (halves wall time on
-    # many-core boxes); 4 otherwise. Override in .env if needed.
-    export MAX_JOBS="${MAX_JOBS:-$(( $(nproc) >= 8 && $(_free_gib 2) >= 32 ? 8 : 4 ))}"
-    # Fail fast (clear error) instead of hanging if the engine repo needs
-    # auth (GIT_ASKPASS: proven on git 2.43 where GIT_TERMINAL_PROMPTS
-    # alone does not suppress the credential prompt).
+    _step "3/5 PyTorch for ROCm, $_gfx (~4 GB download the first time)" \
+        "$VENV/bin/pip" install "$_torch_spec" "${_amd_idx[@]}"
+    # The engine. Its release publishes a wheel per (ROCm line x torch x
+    # Python); when one fits this venv it is a download, not a compile.
+    # EXL3_REPO in .env forces a source build from a git URL or local path.
     export GIT_TERMINAL_PROMPTS=0
     export GIT_ASKPASS=/bin/true
-    # The engine's own release publishes a wheel per (CUDA line x torch x
-    # Python). When one fits this venv, installing it is a ~100 MB download
-    # instead of a 5-20 minute compile that needs the CUDA Toolkit.
     _engine_wheel=""
-    if [ "$_engine_src" != "." ] && [ -z "${EXL3_REPO:-}" ]; then
-        _engine_wheel="$("$VENV/bin/python" tools/wheels.py --url --python "$VENV/bin/python" \
-            ${_wheel_engine[@]+"${_wheel_engine[@]}"} 2>/dev/null || true)"
+    if [ -z "${EXL3_REPO:-}" ]; then
+        _engine_wheel="$("$VENV/bin/python" tools/wheels.py --url --python "$VENV/bin/python" 2>/dev/null || true)"
     fi
     if [ -n "$_engine_wheel" ]; then
-        _quiet_step "4/5 exllamav3 engine — prebuilt wheel (no compiler needed)" \
+        _quiet_step "4/5 exllamav3 engine - prebuilt wheel (no compiler needed)" \
             "$VENV/bin/pip" install --only-binary :all: --no-build-isolation "$_engine_wheel" \
             || _engine_wheel=""
     fi
     if [ -z "$_engine_wheel" ]; then
-        # about to compile: stop here, with the fix, if the host compiler is one
-        # this CUDA release cannot use (rolling-release distros ship GCC 14+)
-        check_host_compiler "$CUDA_HOME" || exit 1
-        _quiet_step "4/5 ${_engine_note} (5–20 min depending on machine)" \
-            "$VENV/bin/pip" install --no-build-isolation \
-                "${_engine_src}"
+        # No wheel for this Python (the release builds cp312-cp314): compile
+        # with the ROCm SDK, which also comes from AMD's index as wheels.
+        _engine_src="${EXL3_REPO:-git+https://github.com/turboderp-org/exllamav3.git@v$ENGINE_VERSION}"
+        _rocm_ver="${_torch_req##*+rocm}"
+        _quiet_step "4/5 ROCm SDK for the source build" \
+            "$VENV/bin/pip" install "rocm[libraries,devel]==$_rocm_ver" "${_amd_idx[@]}"
+        "$VENV/bin/python" -m rocm_sdk init >>"$BOOT_LOG" 2>&1 || true
+        export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-${_gfx//,/;}}"
+        export MAX_JOBS="${MAX_JOBS:-$(( $(nproc) >= 8 && $(_free_gib 2) >= 32 ? 8 : 4 ))}"
+        _quiet_step "4/5 exllamav3 engine - compiling HIP kernels (5-20 min)" \
+            "$VENV/bin/pip" install --no-build-isolation "$_engine_src"
     fi
     _quiet_step "5/5 server dependencies (aiohttp, huggingface_hub$_extra_probe)" \
-        "$VENV/bin/pip" install --quiet aiohttp huggingface_hub ${_extra_pkgs[@]+"${_extra_pkgs[@]}"}
+        "$VENV/bin/pip" install --quiet aiohttp huggingface_hub pillow ${_extra_pkgs[@]+"${_extra_pkgs[@]}"}
+    # A dependency that drags in PyPI's torch would silently replace the ROCm
+    # build with a CUDA one; say so here rather than at "no GPU found".
+    if ! "$VENV/bin/python" -c "import torch, sys; sys.exit(0 if torch.version.hip else 1)" 2>/dev/null; then
+        echo "  [FAIL] the torch in $VENV is not a ROCm build any more." >&2
+        echo "         Fix: rm -rf $VENV && ./linux/setup.sh" >&2
+        exit 1
+    fi
     echo "Setup complete."
 fi
 
 PYTHON="$VENV/bin/python"
 # venv tools (ninja, …) must stay findable for the engine's JIT fallback.
 export PATH="$(pwd)/$VENV/bin:$PATH"
+
+# --- which card -------------------------------------------------------------
+# Every Ryzen has an iGPU and ROCm lists it as a device too - with all of system
+# RAM as its "VRAM", so the engine's autosplit would happily put layers on it.
+# The server is shown one card only: the one whose memory matches the card
+# profiles.py picked from sysfs (most VRAM). HIP_VISIBLE_DEVICES in .env or the
+# environment overrides.
+if [ -z "${HIP_VISIBLE_DEVICES:-}" ]; then
+    _want_bytes="$("$PYTHON" tools/profiles.py --vram-bytes 2>/dev/null || echo 0)"
+    HIP_VISIBLE_DEVICES="$("$PYTHON" - "$_want_bytes" 2>/dev/null <<'PY' || true
+import sys, torch
+want = int(sys.argv[1] or 0)
+n = torch.cuda.device_count()
+if n:
+    tot = [torch.cuda.get_device_properties(i).total_memory for i in range(n)]
+    print(min(range(n), key=lambda i: abs(tot[i] - want)) if want else 0)
+PY
+)"
+    HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
+fi
+export HIP_VISIBLE_DEVICES
 
 # --- engine version guard ---------------------------------------------------
 # The exact version is mandatory: this quant ships a quantized vision tower
@@ -392,7 +386,7 @@ export PATH="$(pwd)/$VENV/bin:$PATH"
 if ! "$PYTHON" -c "import sys; from exllamav3.version import __version__ as v; sys.exit(0 if v == \"$ENGINE_VERSION\" else (print(\" !! unexpected exllamav3 version:\", v) or 1))" 2>/dev/null; then
     _gotver="$("$PYTHON" -c 'from exllamav3.version import __version__; print(__version__)' 2>/dev/null || echo unknown)"
     echo "ERROR: this kit requires ExLlamaV3 v$ENGINE_VERSION, but the venv has '$_gotver'." >&2
-    echo "Fix: rm -rf $VENV && ./start.sh   (the first run reinstalls the engine; models are kept)" >&2
+    echo "Fix: rm -rf $VENV && ./linux/setup.sh   (the first run reinstalls the engine; models are kept)" >&2
     exit 1
 fi
 
@@ -408,7 +402,7 @@ if [ "$MODE" = "start" ] && [ "$PICK" = "1" ]; then
         0) ;;
         2)  echo "Nothing is fully downloaded yet."
             _ask_yes "Choose a model and download it now?" || {
-                echo "  Run ./setup.sh when you want to." ; exit 3
+                echo "  Run ./linux/setup.sh when you want to." ; exit 3
             }
             "$PYTHON" tools/profiles.py --force || exit 1 ;;
         3)  echo "Nothing started." ; exit 0 ;;
@@ -437,22 +431,15 @@ if [ "$_dflash2" = 1 ]; then
     echo "DRAFT=dflash2: context $CONTEXT_SIZE, KV cache $CACHE_QUANT-bit (the measured settings)"
 fi
 PORT="${PORT:-8888}"
-HOST="${HOST:-0.0.0.0}"
+HOST="${HOST:-127.0.0.1}"
 CONTEXT_SIZE="${CONTEXT_SIZE:-199936}"
 if [ -n "${GPU_MEM_GB:-}" ]; then
     echo "GPU memory budget: ${GPU_MEM_GB} GB (from ${_gpu_from})"
 else
-    _vram=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1) || true
-    if [ "${_vram:-0}" -gt 0 ] 2>/dev/null; then
-        # discrete GPU: VRAM minus a little headroom (e.g. 24 GB card -> 22)
-        GPU_MEM_GB=$(( _vram / 1024 - 2 ))
-    else
-        # GB10/unified memory (nvidia-smi reports no total): available system
-        # RAM minus a reserve for the OS and anything else on the box
-        GPU_MEM_GB=$(( $(_free_gib 7) - 16 ))
-    fi
-    if [ "$GPU_MEM_GB" -lt 8 ]; then GPU_MEM_GB=8; fi
-    echo "GPU_MEM_GB not set — auto-detected budget: ${GPU_MEM_GB} GB (override in .env)"
+    # the same rule the profile menu plans with: VRAM minus max(1.3 GiB, 8 %)
+    GPU_MEM_GB="$("$PYTHON" tools/profiles.py --budget 2>/dev/null || true)"
+    GPU_MEM_GB="${GPU_MEM_GB:-8}"
+    echo "GPU_MEM_GB not set - auto-detected budget: ${GPU_MEM_GB} GB (override in .env)"
 fi
 CACHE_QUANT="${CACHE_QUANT:-none}"
 CPU_CACHE_GB="${CPU_CACHE_GB:-0}"
@@ -500,7 +487,7 @@ fi
 if [ "$MODE" = "setup" ]; then
     echo
     echo "Setup finished."
-    echo "Start the model with ./start.sh - it asks which size to load when"
+    echo "Start the model with ./linux/start.sh - it asks which size to load when"
     echo "more than one has been downloaded."
     exit 0
 fi
@@ -542,7 +529,6 @@ if [ "$CPU_CACHE_GB" != "0" ]; then
     cmd+=(--cpu_cache_size "$CPU_CACHE_GB")
 fi
 # Images: the server's default is auto, so only "off" has to be passed on
-# (same spellings as tools/win_start.py).
 case "$(printf '%s' "${VISION:-}" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off|none) cmd+=(--vision off) ;;
 esac

@@ -13,7 +13,6 @@ if str(TOOLS_DIR) not in sys.path:
 
 import profiles  # noqa: E402
 import wheels  # noqa: E402
-import win_start  # noqa: E402
 
 try:
     import aiohttp  # noqa: F401
@@ -26,46 +25,45 @@ except ImportError:
 import serve_openai  # noqa: E402
 
 
-class CudaHomeAndWheelsTest(unittest.TestCase):
-    def test_have_cuda_toolkit_ignores_empty_cuda_home(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "bin").mkdir()
-            with mock.patch.dict(os.environ, {"CUDA_HOME": tmp, "CUDA_PATH": ""}, clear=False):
-                with mock.patch("shutil.which", return_value=None):
-                    with mock.patch("wheels.Path") as mock_path:
-                        # Let Path(tmp) work normally, only stub the Windows default CUDA dir
-                        real_path = Path
-                        def path_side_effect(arg):
-                            if str(arg).startswith(r"C:\Program Files"):
-                                return real_path(tmp) / "nonexistent"
-                            return real_path(arg)
-                        mock_path.side_effect = path_side_effect
-                        self.assertFalse(wheels.have_cuda_toolkit())
-
-    def test_find_cuda_home_uses_nvcc_on_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            nvcc_name = "nvcc.exe" if sys.platform == "win32" else "nvcc"
-            bin_dir = Path(tmp) / "bin"
-            bin_dir.mkdir()
-            nvcc_path = bin_dir / nvcc_name
-            nvcc_path.write_text("", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"CUDA_HOME": "", "CUDA_PATH": ""}, clear=False):
-                with mock.patch("shutil.which", return_value=str(nvcc_path)):
-                    found = win_start.find_cuda_home({})
-            self.assertEqual(Path(found).resolve(), Path(tmp).resolve())
-
-    def test_171_engine_wheel_resolves(self):
-        tags = {"py": "cp312", "plat": "linux_x86_64"}
-        url = wheels.engine_wheel_url(tags, "2.10.0", "cu128")
-        self.assertEqual(wheels.ENGINE_VERSION, "1.7.1")
-        self.assertIsNotNone(url)
-        self.assertIn("exllamav3-1.7.1+cu128.torch2.10.0", url)
-
-    def test_167_engine_wheel_still_resolves(self):
+class WheelsTest(unittest.TestCase):
+    def test_rocm_engine_wheel_resolves(self):
         tags = {"py": "cp314", "plat": "linux_x86_64"}
-        url = wheels.engine_wheel_url(tags, "2.13.0", "cu132", engine="1.6.7")
-        self.assertIsNotNone(url)
-        self.assertIn("exllamav3-1.6.7+cu132.torch2.13.0", url)
+        self.assertEqual(wheels.torch_requirement(tags), "torch==2.13.0+rocm10.0.0")
+        self.assertEqual(wheels.rocm_line("rocm10.0.0"), "rocm10.0")
+        url = wheels.engine_wheel_url(tags, "2.13.0", "rocm10.0")
+        self.assertTrue(url.endswith(
+            "/v1.7.1/exllamav3-1.7.1+rocm10.0.torch2.13.0-cp314-cp314-linux_x86_64.whl"))
+
+    def test_no_wheel_means_source_build(self):
+        self.assertIsNone(wheels.engine_wheel_url(
+            {"py": "cp311", "plat": "linux_x86_64"}, "2.13.0", "rocm10.0"))
+        self.assertIsNone(wheels.engine_wheel_url(
+            {"py": "cp314", "plat": "linux_x86_64"}, "2.13.0", ""))
+
+
+class AmdDetectTest(unittest.TestCase):
+    def _card(self, root, name, vendor, total, used=0, device="0x7590"):
+        d = root / name / "device"
+        d.mkdir(parents=True)
+        (d / "vendor").write_text(vendor + "\n")
+        (d / "device").write_text(device + "\n")
+        (d / "mem_info_vram_total").write_text(f"{total}\n")
+        (d / "mem_info_vram_used").write_text(f"{used}\n")
+
+    def test_discrete_card_wins_over_igpu_and_other_vendors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._card(root, "card0", "0x1002", 2 * 1024 ** 3, device="0x164e")
+            self._card(root, "card1", "0x1002", 17095983104, used=1024 ** 3)
+            self._card(root, "card2", "0x10de", 24 * 1024 ** 3)
+            (root / "card1-DP-1").mkdir()
+            with mock.patch("profiles._pci_name", return_value="Radeon RX 9060 XT"):
+                gpus = profiles.amd_gpus(root)
+            self.assertEqual(len(gpus), 2)
+            self.assertAlmostEqual(gpus[0].total_gib, 15.92, places=2)
+            self.assertEqual(gpus[0].arch, "gfx1200")
+            self.assertAlmostEqual(gpus[0].used_gib, 1.0)
+            self.assertEqual(profiles.budget_gib(gpus[0].total_gib), 14.6)
 
 
 class VramPlannerTest(unittest.TestCase):
@@ -107,7 +105,7 @@ class VramPlannerTest(unittest.TestCase):
             model_dir.mkdir()
             (model_dir / "config.json").write_text("{}", encoding="utf-8")
             (model_dir / "model-00001.safetensors").write_bytes(b"x")
-            g = profiles.GPU("RTX 3090", 24.0, 8.6, "620.73")
+            g = profiles.GPU("Radeon RX 7900 XTX", 24.0)
             with mock.patch("profiles.installed", return_value=[]):
                 with mock.patch("profiles.unfinished", return_value=[]):
                     res = profiles.choose_installed({"MODEL_DIR": str(model_dir)}, g=g)

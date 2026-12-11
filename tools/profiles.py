@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """GPU-aware profile picker for the Qwen4-35B-A3B EXL3 kit.
 
-Called by windows\\start.bat (via win_start.py) and linux/start.sh before anything is
-downloaded. It reads the GPU's VRAM with nvidia-smi, works out which quant /
+Called by linux/start.sh before anything is downloaded. It reads the AMD GPU's
+VRAM from sysfs (amdgpu), works out which quant /
 context / KV-cache combinations fit under the card's budget, shows two or three
 choices (best quality vs. longest context) and writes the choice into .env:
 
@@ -119,37 +119,6 @@ def quants_for(variant: str | None = None) -> list[Quant]:
 def profile_id(o: dict) -> str:
     prefix = "cyber-" if "cyber-frost" in (o.get("repo") or "").lower() else ""
     return f"{prefix}{o['quant']}bpw-{round(o['ctx'] / 1000)}k"
-# ------------------------------------------------------------------ cards ----
-# Real cards, for the setup page's simulation mode: "what would this kit offer
-# on a 16 GB 5070 Ti?" without owning one. vram is the advertised size; cc is
-# the CUDA compute capability, which is what decides support (see gpu_support).
-# Compute capabilities from NVIDIA's own table (developer.nvidia.com/cuda/gpus):
-# Blackwell 12.0, Ada 8.9, Ampere 8.6 (GA10x), Turing 7.5, Pascal 6.1.
-Card = namedtuple("Card", "name vram_gib cc gen")
-CARDS = [
-    # Blackwell - every consumer card here is cc 12.0
-    Card("RTX 5090", 32, 12.0, "Blackwell"),
-    Card("RTX 5080", 16, 12.0, "Blackwell"),
-    Card("RTX 5070 Ti", 16, 12.0, "Blackwell"),
-    Card("RTX 5070", 12, 12.0, "Blackwell"),
-    Card("RTX 5060 Ti 16GB", 16, 12.0, "Blackwell"),
-    Card("RTX 5060 Ti 8GB", 8, 12.0, "Blackwell"),
-    # Ada
-    Card("RTX 4090", 24, 8.9, "Ada"),
-    Card("RTX 4080", 16, 8.9, "Ada"),
-    Card("RTX 4070 Ti SUPER", 16, 8.9, "Ada"),
-    Card("RTX 4060 Ti 16GB", 16, 8.9, "Ada"),
-    Card("RTX 4060 Ti 8GB", 8, 8.9, "Ada"),
-    # Ampere
-    Card("RTX 3090", 24, 8.6, "Ampere"),
-    Card("RTX 3080 10GB", 10, 8.6, "Ampere"),
-    Card("RTX 3060 12GB", 12, 8.6, "Ampere"),
-    # Turing - runs, but roughly half the speed per GB/s
-    Card("RTX 2080 Ti", 11, 7.5, "Turing"),
-    # Pascal - below the floor, kept so the page can show what "no" looks like
-    Card("GTX 1080 Ti", 11, 6.1, "Pascal"),
-]
-
 # Which KV cache formats a card can use. The integer lanes are plain bit-packed
 # int32 plus Triton kernels - there is no compute-capability gate on them
 # anywhere in exllamav3/cache/, so they run on every card this kit supports.
@@ -392,81 +361,79 @@ def plan(total_gib: float, want_vision: bool | None = None,
 # -------------------------------------------------------------- hardware -----
 
 class GPU:
-    def __init__(self, name="", total_gib=0.0, cc=0.0, driver=""):
+    """cc / driver are kept so callers and .env writers need not change; on AMD
+    they are unused (cc = 0.0, driver = the kernel driver name)."""
+    def __init__(self, name="", total_gib=0.0, cc=0.0, driver="", used_gib=0.0,
+                 pci="", arch=""):
         self.name, self.total_gib, self.cc, self.driver = name, total_gib, cc, driver
+        self.used_gib, self.pci, self.arch = used_gib, pci, arch
 
-    @property
-    def arch(self) -> str:
-        c = self.cc
-        if c >= 12.0: return "Blackwell"
-        if c >= 10.0: return "Blackwell (datacenter)"
-        if c >= 9.0:  return "Hopper"
-        if c >= 8.9:  return "Ada Lovelace"
-        if c >= 8.0:  return "Ampere"
-        if c >= 7.5:  return "Turing"
-        if c >= 7.0:  return "Volta"
-        if c >= 6.0:  return "Pascal"
-        return "pre-Pascal" if c else "unknown"
+
+AMD_VENDOR = "0x1002"
+# PCI device id -> LLVM target, for the names worth showing. Anything else is
+# simply shown without one; support is decided by ROCm, not by this table.
+_GFX = {"0x7590": "gfx1200", "0x7550": "gfx1201", "0x744c": "gfx1100",
+        "0x7480": "gfx1102", "0x747e": "gfx1101", "0x73bf": "gfx1030"}
+
+
+def _sys_read(path: Path) -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def _pci_name(slot: str) -> str:
+    """'Navi 44 [Radeon RX 9050 / 9060 XT]' -> 'Radeon RX 9050 / 9060 XT'."""
+    try:
+        r = subprocess.run(["lspci", "-s", slot], capture_output=True, text=True, timeout=10)
+        line = r.stdout.strip().splitlines()[0]
+    except (FileNotFoundError, IndexError, subprocess.TimeoutExpired):
+        return ""
+    line = re.sub(r"\s*\(rev [0-9a-f]+\)\s*$", "", line.split(": ", 1)[-1])
+    line = line.replace("Advanced Micro Devices, Inc. [AMD/ATI] ", "")
+    m = re.search(r"\[([^\]]+)\]\s*$", line)
+    return m.group(1) if m else line
+
+
+def amd_gpus(root: Path = Path("/sys/class/drm")) -> list[GPU]:
+    """Every AMD card the amdgpu driver exposes, biggest VRAM first - so the
+    discrete card comes before the iGPU that every Ryzen also has."""
+    out = []
+    for dev in sorted(root.glob("card[0-9]*/device")):
+        if "-" in dev.parent.name or _sys_read(dev / "vendor") != AMD_VENDOR:
+            continue
+        try:
+            total = int(_sys_read(dev / "mem_info_vram_total") or 0)
+            used = int(_sys_read(dev / "mem_info_vram_used") or 0)
+        except ValueError:
+            continue
+        if total <= 0:
+            continue
+        slot = os.path.basename(os.path.realpath(dev))
+        devid = _sys_read(dev / "device")
+        out.append(GPU(_pci_name(slot) or f"AMD GPU {devid}", total / 1024 ** 3, 0.0,
+                       "amdgpu", used / 1024 ** 3, slot, _GFX.get(devid, "")))
+    return sorted(out, key=lambda g: -g.total_gib)
 
 
 def detect_gpu() -> GPU:
-    """GPU 0 via nvidia-smi: name, total VRAM (GiB), compute capability, driver."""
-    try:
-        r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,compute_cap,driver_version",
-                            "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0 and r.stdout.strip():
-            parts = [x.strip() for x in r.stdout.strip().splitlines()[0].split(",")]
-            # the name itself may contain commas: take the last three fields as numbers
-            driver = parts[-1]
-            cc = float(parts[-2]) if parts[-2].replace(".", "").isdigit() else 0.0
-            mib = float(parts[-3])
-            name = ",".join(parts[:-3]).strip()
-            if mib > 0:
-                return GPU(name, mib / 1024, cc, driver)
-    except (FileNotFoundError, ValueError, IndexError, subprocess.TimeoutExpired):
-        pass
-    # older drivers do not know compute_cap: fall back to name + memory only
-    try:
-        r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, timeout=10)
-        if r.returncode == 0 and r.stdout.strip():
-            name, mem = [x.strip() for x in r.stdout.strip().splitlines()[0].rsplit(",", 1)]
-            return GPU(name, float(mem) / 1024, 0.0, "")
-    except (FileNotFoundError, ValueError, subprocess.TimeoutExpired):
-        pass
-    return GPU()
+    """The AMD card with the most VRAM, read from sysfs (no ROCm tools needed)."""
+    gpus = amd_gpus()
+    return gpus[0] if gpus else GPU()
 
 
 def gpu_support(g: GPU) -> tuple[str, list[str]]:
-    """('ok' | 'slow' | 'unsupported' | 'unknown', notes). What the engine needs:
-    - CUDA 13 PyTorch wheels (the kit default) carry no code for compute capability
-      < 7.5: Pascal / Volta (GTX 10xx, Titan V) cannot run it at all.
-    - Turing (7.5: RTX 20xx, GTX 16xx, T4) runs but without Ampere's async copies /
-      bf16: expect roughly half the speed of an Ampere+ card of the same bandwidth.
-    - The integer KV cache (8 / 8,4 / 4) has no GPU-generation requirement.
-    - Driver: CUDA 13 wheels need >= 580; 570-579 can use the cu128 wheels instead
-      (the launcher picks the index automatically)."""
-    notes = []
+    """('ok' | 'unknown', notes). ExLlamaV3's ROCm build runs on RDNA (gfx10)
+    and newer; whether this exact card works is decided by the ROCm PyTorch
+    device package at install time, so there is nothing to refuse here."""
     if not g.name:
-        return "unknown", ["no NVIDIA GPU found via nvidia-smi (this kit needs an NVIDIA card with CUDA)"]
-    if g.cc and g.cc < 7.5:
-        return "unsupported", [f"{g.arch} GPU (compute capability {g.cc}): CUDA 13 / current PyTorch "
-                               "ship no kernels for it - this kit cannot run on this card"]
-    status = "ok"
-    if g.cc and g.cc < 8.0:
-        status = "slow"
-        notes.append(f"{g.arch} GPU (sm_{int(g.cc*10)}): supported, but about half the speed of Ampere or newer")
-    if g.driver:
-        try:
-            major = int(g.driver.split(".")[0])
-            if major < 570:
-                status = "unsupported" if major < 550 else status
-                notes.append(f"driver {g.driver} is too old for the CUDA 12.8/13 PyTorch wheels - update the NVIDIA driver (>= 580 recommended)")
-            elif major < 580:
-                notes.append(f"driver {g.driver}: CUDA 13 wheels need >= 580; the launcher falls back to the cu128 wheels")
-        except ValueError:
-            pass
-    return status, notes
+        return "unknown", ["no AMD GPU found in /sys/class/drm (this kit needs a Radeon card on the amdgpu driver)"]
+    notes = []
+    if g.used_gib > 2.5:
+        notes.append(f"{g.used_gib:.1f} GB of VRAM is already in use (desktop, browser, other apps) - "
+                     "close what you can; past the limit amdgpu spills into system RAM and gets slow")
+    return "ok", notes
 
 
 def kv_support(cc: float) -> list[dict]:
@@ -577,7 +544,7 @@ def write_env(path: Path, updates: dict[str, str]) -> None:
     if rest:
         if lines and lines[-1].strip():
             lines.append("")
-        lines.append("# --- profile chosen by windows\\START-HERE.bat / linux/setup.sh (run `simplex setup` to change) ---")
+        lines.append("# --- profile chosen by linux/setup.sh (run `simplex setup` to change) ---")
         for k in rest:
             lines.append(f"{k}={updates[k]}")
     data = "\n".join(lines) + "\n"
@@ -624,40 +591,12 @@ def env_updates(o: dict, gpu_name: str) -> dict[str, str]:
 
 def timed_input(prompt: str, timeout: float) -> str | None:
     print(prompt, end="", flush=True)
-    if sys.platform != "win32":
-        import select
-        r, _, _ = select.select([sys.stdin], [], [], timeout)
-        if r:
-            return sys.stdin.readline().strip()
-        print()
-        return None
-    import msvcrt
-    buf, t0 = [], time.time()
-    while time.time() - t0 < timeout:
-        if msvcrt.kbhit():
-            ch = msvcrt.getwch()
-            if ch in ("\r", "\n"):
-                print(); return "".join(buf).strip()
-            if ch in ("\x00", "\xe0"):
-                # An arrow or function key arrives as a two-character sequence:
-                # this prefix, then a code that is itself printable ("H" for Up).
-                # Dropping only the prefix let the second half land in the answer,
-                # so pressing Up typed an H into it. Swallow both halves.
-                if msvcrt.kbhit():
-                    msvcrt.getwch()
-                continue
-            if ch == "\x08":
-                if buf:
-                    buf.pop(); print("\b \b", end="", flush=True)
-            elif ch == "\x03":
-                raise KeyboardInterrupt
-            elif ch.isprintable():
-                buf.append(ch); print(ch, end="", flush=True)
-        else:
-            time.sleep(0.05)
+    import select
+    r, _, _ = select.select([sys.stdin], [], [], timeout)
+    if r:
+        return sys.stdin.readline().strip()
     print()
     return None
-
 
 # The ladder the menu prints, worst to best: fair < good < better < very good <
 # excellent < near-lossless. It has to stay in step with kl (lower = closer to
@@ -679,7 +618,7 @@ def row(n, qual, ctx, img, vram, dl, quant, tag="") -> str:
 
 
 def show_menu(g: "GPU", budget: float, options: list[dict], current: dict | None) -> None:
-    arch = f"  ({g.arch})" if g.cc else ""
+    arch = f"  ({g.arch})" if g.arch else ""
     drv = f"  |  driver {g.driver}" if g.driver else ""
     print()
     print(f"  GPU: {g.name or 'unknown'}{arch}  |  {g.total_gib:.0f} GB VRAM{drv}")
@@ -712,7 +651,7 @@ def show_menu(g: "GPU", budget: float, options: list[dict], current: dict | None
           + " > ".join(reversed(QUALITY_ORDER)) + ".")
     print("  VRAM use = weights + KV cache for that context + images + runtime; mostly context on big cards.")
     print("  Higher quality = bigger download and slower tokens/s.   Change any time:  " +
-          ("simplex setup" if sys.platform != "win32" else "windows\\START-HERE.bat"))
+          "simplex setup")
     print()
 
 
@@ -741,7 +680,7 @@ def choose(options: list[dict], auto: bool, default: int = 1, timeout: float = 9
 
 
 # ----------------------------------------------------- what is on disk ------
-# windows\start.bat starts a model; windows\START-HERE.bat puts models on the disk. So the start
+# start.sh starts a model; setup.sh puts models on the disk. So the start
 # side never asks the download questions - it asks the one question a machine
 # with several weights on it actually raises, which is which of them to load.
 
@@ -815,7 +754,7 @@ def unfinished() -> list[dict]:
 def show_installed(g: "GPU", rows: list[dict], pending: list[dict],
                    keep: str = "") -> None:
     budget = rows[0]["budget"] if rows else 0.0
-    arch = f"  ({g.arch})" if g.cc else ""
+    arch = f"  ({g.arch})" if g.arch else ""
     print()
     print(f"  Models on this PC   |   {g.name or 'unknown GPU'}{arch}"
           + (f"  |  {budget:.1f} GB usable" if budget else ""))
@@ -866,7 +805,7 @@ def choose_installed(cfg: dict, auto: bool = False, timeout: float = 45.0,
     """
     g = g or detect_gpu()
     if g.total_gib <= 0:
-        # nvidia-smi could not be read - a driver update mid-session, a
+        # the card could not be read from sysfs - a
         # container, an SSH session without the tools. Every row would have to
         # be planned against a budget of zero and would read "does not fit",
         # which is worse than not asking: .env already holds settings that were
@@ -1028,7 +967,7 @@ def ask_vision(auto: bool = False, total_gib: float = 0.0,
 
 
 def ask_vram() -> float:
-    ans = timed_input("  ? Could not read the GPU with nvidia-smi. VRAM in GB (e.g. 16, 24): ", 120)
+    ans = timed_input("  ? Could not read the GPU from sysfs. VRAM in GB (e.g. 16, 24): ", 120)
     try:
         return float(ans) if ans else 16.0
     except ValueError:
@@ -1204,9 +1143,20 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--cc", type=float, help="override detected compute capability (e.g. 7.5)")
     ap.add_argument("--pick", action="store_true",
                     help="ask which downloaded model to start and write it to .env")
+    ap.add_argument("--gfx", action="store_true",
+                    help="print the detected card's ROCm target (e.g. gfx1200), if known")
+    ap.add_argument("--vram-bytes", action="store_true", help="print the detected card's VRAM in bytes")
+    ap.add_argument("--budget", action="store_true", help="print the GPU_MEM_GB budget for the detected card")
     ap.add_argument("--variant", choices=["stock", "cyber"],
                     help="model variant: stock (Qwen4-35B-A3B) or cyber (Cyber-Frost-35B)")
     a = ap.parse_args(argv[1:])
+    if a.gfx or a.vram_bytes or a.budget:
+        g = detect_gpu()
+        if not g.total_gib or (a.gfx and not g.arch):
+            return 1
+        print(g.arch if a.gfx else round(g.total_gib * 1024 ** 3) if a.vram_bytes
+              else budget_gib(g.total_gib))
+        return 0
     try:
         if a.pick:
             return pick(auto=a.auto)
